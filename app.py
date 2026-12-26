@@ -1,7 +1,4 @@
-# CineMind 2.0 — Hugging Face Spaces deployment
-# Adapted from the uploaded Google Colab notebook; recommendation logic and UI are preserved.
-
-# 1. Setup
+# CineMind • Render edition
 import gradio as gr
 import pandas as pd
 import numpy as np
@@ -15,48 +12,12 @@ from pathlib import Path
 DATA_PATH = Path(__file__).parent / "CineMind_Expanded.csv"
 if not DATA_PATH.exists():
     raise FileNotFoundError(
-        "CineMind_Expanded.csv was not found. Upload it beside app.py in your Hugging Face Space."
+        "CineMind_Expanded.csv was not found. Upload it beside app.py in the repository."
     )
 df = pd.read_csv(DATA_PATH)
 assert (df.Language == "Telugu").sum() >= 2785, "Please upload the correct CineMind_Expanded.csv"
 print("Total movies:", len(df))
 print(df.Language.value_counts())
-
-
-# 3. Movie frames and forward chaining
-frames = df.set_index("id")
-def infer(movie):
-    facts = set(movie.Genre.split(" | "))
-    if "Thriller" in facts:
-        facts.add("Likes suspense")
-    if "Likes suspense" in facts:
-        facts.add("Suggest mysteries")
-    return sorted(facts)
-
-film = frames.loc[352173]  # Hindi Drishyam
-print(film.Title, infer(film))
-
-
-# 4. Classroom graph. Costs and estimates are examples for reaching Drishyam.
-graph = {"Start":[("Action",1),("Thriller",2)],
-         "Action":[("RRR",2)], "Thriller":[("Drishyam",1)]}
-estimate = {"Start":2, "Action":4, "Thriller":1, "RRR":5, "Drishyam":0}
-
-def search(method):
-    queue = [(0, 0, ["Start"])]
-    while queue:
-        priority, cost, path = heapq.heappop(queue)
-        node = path[-1]
-        print("Visiting", node)
-        if node == "Drishyam":
-            return path, cost
-        for child, step in graph.get(node, []):
-            new_cost = cost + step
-            priority = new_cost if method == "UCS" else estimate[child]
-            heapq.heappush(queue, (priority, new_cost, path + [child]))
-
-print(search("UCS"))
-print(search("Best-first"))
 
 
 # 5. Keep only films that meet every selected constraint.
@@ -71,85 +32,10 @@ def filter_movies(language, genre, mood, rating, minutes):
         films = films[films.Rating >= rating]
     return films
 
-# Backtrack until two films fit the time budget.
-def plan(options, minutes, chosen=()):
-    if len(chosen) == 2:
-        return chosen
-    for i, film in enumerate(options):
-        if film.Duration <= minutes:
-            answer = plan(options[i+1:], minutes-film.Duration, chosen+(film.Title,))
-            if answer:
-                return answer
-    return ()
-
-sample = filter_movies("Telugu","Comedy","Any",6,180)
-print(len(sample), "matches")
-print("Weekend plan:", plan(list(sample.head(30).itertuples()), 320))
-
-
 # 6. Compare only selected movies with candidates. No giant similarity table.
 text = df.Genre + " " + df.Mood + " " + df.Language
 X = TfidfVectorizer().fit_transform(text)
 
-# Search by title. Only send up to 40 matches to each website dropdown.
-labels = df.Title + " (" + df.Year.astype(str) + ", " + df.Language + ") #" + df.id.astype(str)
-lookup = dict(zip(labels, df.index))
-
-def recommend(movie, language, genre, mood, rating, minutes, likes, dislikes, page=1):
-    good = [lookup[t] for t in (likes or [])]
-    bad = [lookup[t] for t in (dislikes or [])]
-    if movie:
-        good.append(lookup[movie])
-    good = sorted(set(good))
-    if set(good) & set(bad):
-        return "A movie cannot be both liked and disliked."
-
-    pool = filter_movies(language, genre, mood, rating, minutes)
-    pool = pool.drop(index=good+bad, errors="ignore").copy()
-    if pool.empty:
-        return "No exact matches. Try Any mood, 6 stars and 180 minutes."
-
-    candidates = X[pool.index]
-    def similarity(ids):
-        if not ids:
-            return 0
-        return cosine_similarity(X[ids], candidates).mean(axis=0)
-
-    taste = similarity(good) - similarity(bad)
-    probability = 0.5
-    if good and bad:
-        model = MultinomialNB()
-        model.fit(X[good+bad], [1]*len(good) + [0]*len(bad))
-        probability = model.predict_proba(candidates)[:,1]
-
-    # Reduce the impact of a high rating based on very few votes.
-    quality = (pool.Rating.fillna(6)*pool.Votes + 60) / (pool.Votes + 10)
-    pool["Score"] = 0.5*taste + 0.3*probability + 0.2*quality/10
-
-    pool = pool.sort_values(["Score", "Votes"], ascending=False)
-    pages = (len(pool)+9)//10
-    page = min(max(1, int(page or 1)), pages)
-    start = (page-1)*10
-    output = f"<h3>{len(pool):,} matches · Page {page} of {pages}</h3>"
-    for f in pool.iloc[start:start+10].itertuples():
-        length = "Runtime unknown" if pd.isna(f.Duration) else f"{int(f.Duration)} min"
-        stars = "Unrated" if pd.isna(f.Rating) else f"{f.Rating}/10"
-        poster = ""
-        if pd.notna(f.Poster):
-            poster = f'<img width="85" loading="lazy" src="https://image.tmdb.org/t/p/w185{html.escape(f.Poster)}">'
-        output += f"""<div style="display:flex;gap:18px;background:#191827;color:white;
-            padding:16px;margin:10px 0;border-radius:14px">{poster}
-            <div><b>{html.escape(f.Title)} ({f.Year})</b><br>
-            {f.Language} · {length} · ★ {stars} ({f.Votes} votes)<br>
-            {html.escape(f.Genre)}<br>Mood · {html.escape(f.Mood)}</div></div>"""
-    return output
-
-print("Recommendation engine ready")
-
-
-import gradio as gr
-import html
-import numpy as np
 from urllib.parse import quote_plus
 
 # 1. Website colours and poster layout
@@ -354,7 +240,7 @@ def handler(action, position=None):
         elif action in ["Previous","Next"]:
             state["page"] = previous + (1 if action=="Next" else -1)
         elif action in ["Similar","RRR"]:
-            i = state["shown"].get(position) if action=="Similar" and position is not None else df.index[df.id==579974][0]
+            i = state["shown"][position] if action=="Similar" and position is not None else df.index[df.id==579974][0]
             state["mode"] = "Discover"
             state["seed"] = i
         else:
@@ -375,23 +261,202 @@ def handler(action, position=None):
 def options(col):
     return ["Any"]+sorted(set(" | ".join(df[col].dropna()).split(" | "))-{"Unknown"})
 
+import os, re, time, threading, json
+from urllib.request import Request, urlopen
+
+# Only the Supabase publishable key may go into client-side HTML.
+project = os.getenv("SUPABASE_URL","").strip().rstrip("/")
+public_key = os.getenv("SUPABASE_PUBLISHABLE_KEY","").strip()
+accounts = bool(re.fullmatch(r"https://[a-z0-9-]+\.supabase\.co",project)
+                and re.fullmatch(r"sb_publishable_[\w-]+",public_key))
+account_ui = f"""
+<div class="cm-tools" data-url="{project if accounts else ''}" data-key="{public_key if accounts else ''}">
+  <div class="cm-line" data-login>
+    <input type="email" aria-label="Email" placeholder="Email" autocomplete="username" required>
+    <input type="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required>
+    <button type="button" data-action="login">Log in</button>
+    <button type="button" data-action="signup">Sign up</button>
+  </div>
+  <div data-member hidden>
+    <strong></strong>
+    <div class="cm-line">
+      <input aria-label="Favourite movie" placeholder="Favourite movie" maxlength="100">
+      <button type="button" data-action="save">Save favourite</button>
+      <button type="button" data-action="find">Search favourite</button>
+      <button type="button" data-action="logout">Log out</button>
+    </div>
+  </div>
+  <small role="status">Use at least 8 characters when signing up. Your favourite is saved to your account.</small>
+</div>"""
+
+search_js = """
+function searchTitle(title){
+  const box=document.querySelector('#cm-query textarea, #cm-query input');
+  const button=document.querySelector('button#cm-search, #cm-search button');
+  if(!box || !button) return false;
+  box.value=title;
+  box.dispatchEvent(new Event('input',{bubbles:true}));
+  requestAnimationFrame(()=>button.click());
+  return true;
+}
+"""
+account_js = search_js + """
+const panel=element.querySelector('.cm-tools');
+const get=s=>panel.querySelector(s);
+const login=get('[data-login]'), member=get('[data-member]');
+const email=get('[type=email]'), password=get('[type=password]');
+const fav=get('[data-member] input'), msg=get('[role=status]');
+let token='',timer;
+function reset(message){
+  clearTimeout(timer);
+  token=''; email.value=''; password.value=''; fav.value='';
+  get('strong').textContent=''; member.hidden=true; login.hidden=false;
+  msg.textContent=message;
+}
+async function auth(path,body,method='POST'){
+  const headers={'Content-Type':'application/json',apikey:panel.dataset.key};
+  if(token) headers.Authorization='Bearer '+token;
+  const res=await fetch(panel.dataset.url+'/auth/v1/'+path,{
+    method,headers,body:JSON.stringify(body),signal:AbortSignal.timeout(15000)
+  });
+  if(res.status===429) throw Error('Too many attempts. Please wait and retry.');
+  if(!res.ok) throw Error(path==='signup'?'Sign-up failed. Check your email and password or try logging in.':'Check your details and email confirmation, then try again.');
+  return res.status===204?{}:res.json();
+}
+panel.onclick=async e=>{
+  const action=e.target.dataset.action;
+  if(!action) return;
+  const buttons=panel.querySelectorAll('button');
+  buttons.forEach(b=>b.disabled=true);
+  try {
+    if(action==='logout'){
+      try {await auth('logout?scope=local'); reset('Logged out.');}
+      catch {reset('Signed out here. Server logout could not be confirmed.');}
+      return;
+    }
+    if(action==='save'){
+      await auth('user',{data:{cinemind_favourite:fav.value.trim()}},'PUT');
+      msg.textContent='Favourite saved to your profile.'; return;
+    }
+    if(action==='find'){
+      msg.textContent=fav.value.trim() && searchTitle(fav.value.trim())?'See results below.':'Enter a title and open Discover first.'; return;
+    }
+    if(!email.reportValidity() || !password.reportValidity())return;
+    if(action==='signup' && password.value.length<8){msg.textContent='Use at least 8 characters.';return;}
+    msg.textContent='Please wait…';
+    const data=await auth(action==='signup'?'signup':'token?grant_type=password',
+      {email:email.value.trim(),password:password.value});
+    if(!data.access_token){msg.textContent='Check your email for confirmation, then log in. If already registered, log in.';return;}
+    token=data.access_token;
+    get('strong').textContent='Signed in as '+data.user.email;
+    fav.value=data.user.user_metadata?.cinemind_favourite || '';
+    login.hidden=true; member.hidden=false;
+    msg.textContent='Your favourite syncs across devices. My List and History stay in this tab. Reloading signs you out.';
+    timer=setTimeout(()=>reset('Session expired. Log in again.'),data.expires_in*1000);
+  }catch(err){msg.textContent=err.name==='Error'?err.message:'Could not connect. Try again.';}
+  finally{password.value='';buttons.forEach(b=>b.disabled=false);}
+};
+"""
+voice_ui = """
+<div class="cm-tools"><div class="cm-line">
+<button type="button">🎙 Voice search</button>
+<small role="status">Say a title in English. Your browser may send audio to its speech service.</small>
+</div></div>"""
+voice_js = search_js + """
+const mic=element.querySelector('button'), info=element.querySelector('[role=status]');
+const Speech=window.SpeechRecognition || window.webkitSpeechRecognition;
+if(!Speech || !window.isSecureContext){
+  mic.disabled=true; info.textContent='Voice unavailable here. Type a title or try Chrome over HTTPS.';
+}else{
+  let active;
+  mic.onclick=()=>{
+    if(active){active.abort();return;}
+    try{
+      const s=active=new Speech();
+      s.lang='en-IN'; s.interimResults=false; s.continuous=false;
+      mic.textContent='Stop listening'; info.textContent='Listening…';
+      s.onresult=e=>{
+        const title=e.results[0][0].transcript.trim().replace(/[.?!]+$/,'').replace(/^r[ .-]*r[ .-]*r$/i,'RRR');
+        info.textContent=title && searchTitle(title)?'Searching for “'+title+'”':'Please type the title.';
+      };
+      s.onerror=e=>info.textContent=e.error==='not-allowed'?'Microphone blocked. Allow it or type a title.':'Voice stopped. Try again or type a title.';
+      s.onend=()=>{active=null;mic.textContent='🎙 Voice search';if(info.textContent==='Listening…')info.textContent='No speech heard. Try again.';};
+      s.start();
+    }catch{active=null;mic.textContent='🎙 Voice search';info.textContent='Voice unavailable. Type your title.';}
+  };
+}
+"""
+css += """
+.cm-tools{padding:10px 0}
+.cm-line:not([hidden]){display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.cm-tools input,.cm-tools button{padding:11px 16px;border-radius:10px;color:white;background:#302748;max-width:100%}
+.cm-tools button{background:#7039cc;cursor:pointer;font-weight:600}
+.cm-tools button:disabled{opacity:.55}
+.cm-tools small{display:block;line-height:1.6}
+.cm-trends{display:flex;overflow-x:auto;gap:14px;padding:12px 0}
+.cm-trends a{flex:0 0 138px;text-decoration:none!important;font-weight:600}
+.cm-trends img{width:138px;aspect-ratio:2/3;border-radius:12px;object-fit:cover}
+"""
+trend_cache = {}
+trend_lock = threading.Lock()
+def trending(period):
+    window = 'week' if period=='This week' else 'day'
+    token = os.getenv('TMDB_READ_TOKEN','').strip()
+    if not token:
+        return '<p>Trending is awaiting setup. <a href="https://www.themoviedb.org/" target="_blank" rel="noopener">Visit TMDB</a></p>'
+    with trend_lock:
+        now=time.monotonic()
+        expires,previous=trend_cache.get(window,(0,''))
+        if now<expires:
+            return previous
+        try:
+            req=Request('https://api.themoviedb.org/3/trending/movie/'+window+'?language=en-US',
+                        headers={'Authorization':'Bearer '+token,'Accept':'application/json'})
+            with urlopen(req,timeout=7) as response:
+                items=json.load(response)['results']
+            cards=[]
+            for item in items[:20]:
+                if item.get('adult') or not item.get('title'): continue
+                title=html.escape(str(item['title']))
+                path=item.get('poster_path') or ''
+                img=f'<img alt="" loading="lazy" src="https://image.tmdb.org/t/p/w185{path}">' if re.fullmatch(r'/[a-zA-Z0-9_.-]+',path) else ''
+                cards.append(f'<a href="https://www.themoviedb.org/movie/{int(item["id"])}" target="_blank" rel="noopener noreferrer">{img}<br>{len(cards)+1}. {title}</a>')
+            if not cards: raise ValueError()
+            result='<b>Trending worldwide · TMDB</b><div class="cm-trends">'+''.join(cards)+'</div>'
+            trend_cache[window]=(now+900,result)
+        except (OSError,ValueError,KeyError,TypeError,AttributeError):
+            result='<p>Trending is unavailable. Try again shortly.</p>'
+            trend_cache[window]=(now+30,result)
+        return result
+
 with gr.Blocks(title="CineMind") as demo:
     state = gr.State(fresh())
     gr.HTML(f'<div class="cm-head"><strong><span>▶</span> CineMind</strong><span>{len(df):,} films · {sum(df.Language=="Telugu"):,} Telugu</span></div>')
+    with gr.Accordion("Account · Log in or sign up",open=False):
+        if accounts:
+            gr.HTML(account_ui,js_on_load=account_js,apply_default_css=False)
+        else:
+            gr.Markdown("Accounts are awaiting setup. You can still browse as a guest.")
     with gr.Row():
         home = gr.Button("Discover",variant="primary")
         saved = gr.Button("My List")
         history = gr.Button("History")
     gr.Markdown("**Discover** movies · **Save** to My List · **Like / Dislike** to add to History")
     with gr.Column() as discover_panel:
+        with gr.Accordion("Trending movies · TMDB",open=False) as trend_panel:
+            period=gr.Radio(["Today","This week"],value="Today",label="Worldwide")
+            strip=gr.HTML()
+            trend_panel.expand(trending,period,strip)
+            period.change(trending,period,strip)
         gr.HTML("""<div class="cm-hero"><b>TELUGU SPOTLIGHT</b><h1>RRR</h1>\n        2022 · Telugu · Action · Drama\n        <p>Two friends. Two secret missions. A friendship tested by a fight for freedom.</p>""" + media_links(df.loc[df.id==579974].iloc[0]) + "</div>")
         featured = gr.Button("Find movies like RRR",variant="primary")
         with gr.Accordion("My cinema · Play a local movie or song", open=False):
             gr.HTML(value=player_html,js_on_load=player_js,apply_default_css=False)
         gr.Markdown("Trailers open YouTube. Songs open YouTube Music search. JustWatch lists viewing options in India. Availability and subscriptions vary.")
         with gr.Row():
-            query = gr.Textbox(placeholder="Search RRR, Jersey, Bangalore Days…",label="Title search across all languages",scale=4)
-            search = gr.Button("Search",scale=1)
+            query = gr.Textbox(elem_id="cm-query",placeholder="Search RRR, Jersey, Bangalore Days…",label="Title search across all languages",scale=4)
+            search = gr.Button("Search",scale=1,elem_id="cm-search")
+        gr.HTML(voice_ui,js_on_load=voice_js,apply_default_css=False)
         with gr.Row():
             language = gr.Dropdown(options("Language"),value="Telugu",label="Language")
             genre = gr.Dropdown(options("Genre"),value="Any",label="Genre")
@@ -430,4 +495,5 @@ with gr.Blocks(title="CineMind") as demo:
     demo.load(handler("Discover"),inputs,outputs,concurrency_id="navigation",concurrency_limit=1)
     gr.Markdown("My List and History last for this session. Repeat a vote to undo it. Mood tags are inferred from genre. Posters via TMDB where available. This product uses the TMDB API but is not endorsed or certified by TMDB.")
 
-demo.launch(server_name="0.0.0.0", server_port=7860, share=False, css=css, theme=gr.themes.Soft(primary_hue="violet"))
+demo.launch(server_name="0.0.0.0", server_port=int(os.getenv("PORT","7860")), share=False, css=css, theme=gr.themes.Soft(primary_hue="violet"))
+
